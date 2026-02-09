@@ -1,196 +1,193 @@
-# Process Injection via Component Object Model (COM) IRundown::DoCallback() for run cmd.exe from lsass.exe or other pids
+ï»¿# com_inject_cmd_lsass
+
+Process Injection PoC using COM `IRundown::DoCallback` to run `cmd.exe` from `lsass.exe` or other target processes.
+
 ![com_injector](example.png)
 
-## Project Overview
+## Overview
 
-### Summary
+This repository contains a Proofâ€‘ofâ€‘Concept implementation that demonstrates a COMâ€‘based technique (`IRundown::DoCallback`) to execute code inside a remote process for research and defensive testing. The code is written in C++ (C++14). Use only in isolated lab environments with explicit authorization.
 
-This repository collects research and tooling related to inter-process components used to demonstrate and analyze techniques for in-memory code deployment and process interaction on Windows systems. The projects are written in C++ (targeting C++14) and are intended strictly for defensive research, detection development, academic study, and authorized internal testing. Any use of these tools on systems without explicit authorization is unethical and likely illegal.
-
-This README provides a high-level description of the repository as a whole and a per-subproject explanation. It intentionally avoids disclosing step-by-step offensive techniques; instead, it documents purpose, architecture, build/test notes, and safe usage guidelines.
-
----
-
-## High-level goals
-
-- Provide a structured codebase for studying Windows process interaction patterns, memory artifacts, and defensive detection signals.
-- Offer modular examples and test harnesses that allow researchers and defenders to reproduce benign behaviors, fuzzing scenarios, and telemetry collection points.
-- Keep implementation details at a level appropriate for code review and defensive analysis while avoiding explicit offensive procedures.
+Primary components:
+- `com_injector` â€” main tool that locates a target process, marshals a COM object reference and triggers `IRundown::DoCallback` to execute either a DLL or positionâ€‘independent code (PIC / shellcode) inside the target process.
+- `Shellcode` / `pipe_cmd_server` / `pipe_cmd_client` â€” example PIC payload (`cps.bin`) and paired namedâ€‘pipe server (`cps.exe`) and client (`cpc.exe`) which the injected payload can start to provide an interactive command shell.
 
 ---
 
-## Repository layout (logical)
+## Repository layout
 
-The repository is organized into subprojects. Not all names below may match exactly with on-disk project names; use the solution explorer in Visual Studio to confirm exact projects.
-
-- `Injector` — A test harness that demonstrates launching a helper process, inter-process communication, and module-loading abstractions used for benign instrumentation and testing.
-- `Shellcode` — A component that models in-memory payload containers and runtime stubs. Intended for lab-only experimentation with instrumentation and detection of memory-resident artifact patterns.
-- `Common` or `Core` — Shared utility code, wrappers around Windows APIs, logging, and safe abstractions used by other subprojects.
-- `Tools` — Small command-line utilities for parsing artifacts, collecting system state snapshots, and manipulating test inputs for unit tests.
-- `Tests` — Unit and integration tests that validate building blocks, serialization formats, and defensive heuristics.
-
-Each subproject focuses on modularity and testability; none of the subprojects should be used against third-party systems without written permission.
+- `com_injector/` â€” main PoC source: `com_injector.cpp`, `com_injector.h`, helpers and WinAPI loader.
+- `pipe_cmd_server/` â€” namedâ€‘pipe server implementation (example binary `cps.exe`).
+- `pipe_cmd_client/` â€” namedâ€‘pipe client implementation (example binary `cpc.exe`).
+- `Shellcode/` â€” example PIC builders (e.g., `cps.bin`) and small helpers.
+- `README.md` â€” this file.
 
 ---
 
-## Subproject descriptions (per-subproject)
-
-### Injector
+## `com_injector` â€” detailed usage and parameters
 
 Purpose
-- Demonstrates an extensible test harness for launching and controlling worker processes used in lab scenarios.
-- Serves as an example of process lifecycle management, IPC patterns, and safe module injection simulations used for instrumentation.
+- Demonstrate how to locate COM rundown entries in a remote process and call `IRundown::DoCallback` to cause execution at a remote function pointer.
 
-Primary components
-- Controller: orchestration logic used to start worker processes and manage their lifecycle.
-- IPC layer: platform-specific, lightweight channel abstractions for exchanging telemetry and control messages.
-- Platform adapters: small modules that abstract differences between Windows SDK versions.
+Capabilities
+- Resolve target by PID or process name.
+- List IRundown (IPID) entries found in a target process.
+- Inject a DLL into a target (example via `EM_GETHANDLE` + `LoadLibraryW` pattern).
+- Inject PIC/shellcode into a target process memory and execute it via `DoCallback`.
+- Optionally use OBJREF/`CoGetObject()` binding or `CoUnmarshalInterface()`.
 
-Build and test notes
-- Targets C++14. Build using Visual Studio 2022 or compatible toolchain.
-- Use the solution and project files in the repository; open the top-level solution and use __Build > Build Solution__.
-- Run included unit tests from the __Test Explorer__ or via the test harness in the `Tests` project.
+Commandâ€‘line usage
+- Syntax:
+  - `com_injector.exe <PID | ProcessName> [options]`
 
-Restrictions
-- Not intended to perform adversarial operations. Use as a defensive or research harness only.
+- Options:
+  - `-l` : List interfaces (IRundown IPID entries) across processes or for the specified PID.
+  - `-v` : Verbose listing with `-l` (show all interfaces, not only IRundown).
+  - `-m` : Use `CoGetObject()` (OBJREF) instead of `CoUnmarshalInterface()` for binding.
+  - `-d <path>` : Inject a DLL. Example uses Notepad + `EM_GETHANDLE` to place DLL path into remote process then `LoadLibraryW` via `DoCallback`.
+  - `-s <path>` : Inject PIC / shellcode (raw bytes) into the target and execute via `DoCallback`.
 
-### Shellcode
+Examples
+- List IPID entries:
+  - `com_injector.exe -l`
+- List IPID entries verbose:
+  - `com_injector.exe -l -v`
+- Inject PIC into target PID `902`:
+  - `com_injector.exe 902 -s C:\temp\cps.bin`
+- Inject DLL into Notepad (tool automates Notepad spawn and EM_GETHANDLE):
+  - `com_injector.exe notepad.exe -d C:\path\to\payload.dll`
 
-Purpose
-- Models runtime containers and small in-memory stubs used to exercise detection logic and runtime tracing.
-- Useful for validating memory scanning, telemetry collection, and forensic extraction components.
+Implementation notes
+- `inject_pic` reads `cps.bin`, opens target process (prefers COM-based open, falls back to `OpenProcess()`), calls `VirtualAllocEx`, `WriteProcessMemory`, then `IRundown::DoCallback`.
+- `inject_dll` uses `EM_GETHANDLE` to let the target populate a memory region with the DLL path and then calls `LoadLibraryW` via `DoCallback`.
 
-Primary components
-- Payload wrappers: non-actionable scaffolding that represent in-memory payload areas used for automated testing.
-- Runtime stubs: minimalist runtime code that emulates common allocation and execution patterns observed in benign and suspicious scenarios.
-
-Build and test notes
-- Compile as part of the solution with C++14. Configure platform (x86 vs x64) via __Configuration Manager__ before building.
-- This subproject intentionally avoids publishing operational artifacts; tests focus on artifact generation for analysis tools.
-
-Ethical use
-- Only run in isolated lab VMs with no network connectivity if you intend to exercise runtime behaviors. Capture memory and telemetry for defensive analysis only.
-
-### Common / Core
-
-Purpose
-- Shared utilities, logging, safe wrappers for Windows APIs, string helpers, and cross-cutting concerns (error handling, configuration parsing).
-
-Primary components
-- Logging abstraction with configurable verbosity and safe file sinks.
-- Windows API wrappers that centralize error checking and reduce repetition across subprojects.
-
-Build and test notes
-- Keep ABI-compatibility in mind when modifying headers used by multiple subprojects.
-- Follow unit tests that exercise the public helper APIs.
-
-### Tools
-
-Purpose
-- Small command-line tools for analyzing artifacts produced by other projects, converting formats, and extracting telemetry used by detection workflows.
-
-Primary components
-- Parsers: utilities to read and normalize binary or memory snapshot formats.
-- Reporters: produce JSON or text summaries useful for ingestion into downstream analysis systems.
-
-Build and test notes
-- Tools are lightweight and intended to be run in local lab environments only.
-
-### Tests
-
-Purpose
-- Verify functional correctness, stability, and safety of library interfaces and helper abstractions.
-
-Primary components
-- Unit tests for each library component.
-- Integration tests that exercise safe end-to-end flows.
-
-Build and test notes
-- Run via __Test Explorer__ in Visual Studio or the provided test runner. Tests are designed to be deterministic and isolated from external resources.
+Warnings
+- These operations write into and execute code in other processes. Use only with explicit authorization in isolated lab VMs. This is dangerous and likely detected as malicious.
 
 ---
 
-## Build instructions (high-level)
+## Pipe server (`cps.exe`) â€” description and behavior
+
+Purpose
+- Example payload that, when executed inside a privileged process (after injection), exposes a secure, encrypted interactive `cmd.exe` shell accessible by the paired client.
+
+Source
+- Implemented in `pipe_cmd_server/command_pipe_server.cpp`. Example binary: `cps.exe`.
+
+Pipe name
+- The server listens on fixed pipe:
+  - `\\.\pipe\SecureReverseShellPipe`
+
+Server workflow
+1. Initialize dynamic WinAPI pointers and crypto utilities.
+2. Loop: create `CreateNamedPipeW()` instances and `ConnectNamedPipe()` for `\\.\pipe\SecureReverseShellPipe`.
+3. On client connect:
+   - Generate session keys: 32â€‘byte encryption key, 32â€‘byte HMAC key, 16â€‘byte IV (total 80 bytes).
+   - Send the 80â€‘byte key block (cleartext) to the client as key exchange.
+   - Wait for client encrypted ACK (e.g., `"ACK"`) and validate.
+   - Start `cmd.exe` with stdin/stdout redirected to pipes; relay encrypted I/O between shell and client.
+4. Support multiple clients concurrently (each client gets its own `cmd.exe` instance).
+5. Monitor for a kill file `killpipenow` in multiple temp paths â€” if found, delete and exit.
+
+Key exchange and crypto
+- Server sends 80 bytes: `[encryptionKey (32)] [hmacKey (32)] [iv (16)]`.
+- After successful key exchange, subsequent messages are encrypted+authenticated via repository crypto helpers (`CryptoUtils` / `crypt.*`).
+
+Kill / stop mechanism
+- The server detects a file named `killpipenow` in:
+  - User temp `%TEMP%`
+  - System temp locations such as `%SystemRoot%\Temp\killpipenow` and service profile temps.
+- When found, server removes the file and terminates immediately.
+- Example to stop server from remote shell (if server has filesystem access): `echo 1>%TEMP%\killpipenow`
+
+Startup / parameters
+- The example server does not take CLI args; run `cps.exe`.
+- For lab convenience (not recommended on production), you may copy the binary to a known path:
+  - `copy cps.exe %SystemRoot%\system32\cps.exe` (use only in disposable VMs).
+
+Logging / console
+- Server writes status messages to stdout (connections, key exchange, client sessions, kill-file activity).
+
+---
+
+## Pipe client (`cpc.exe`) â€” description and parameters
+
+Purpose
+- Connects to `\\.\pipe\SecureReverseShellPipe`, receives keys, establishes secure session and provides interactive console forwarding keystrokes and printing decrypted shell output.
+
+Source
+- Implemented in `pipe_cmd_client/command_pipe_client.cpp`. Example binary: `cpc.exe`.
+
+Client workflow
+1. Connect to `\\.\pipe\SecureReverseShellPipe` (retries while server busy).
+2. Receive 80â€‘byte key block and split into encryptionKey (32), hmacKey (32), iv (16).
+3. Send encrypted ACK (`"ACK"`) to confirm key exchange.
+4. Enter interactive loop:
+   - Capture keystrokes and send as encrypted bytes to server (single byte per keystroke for responsiveness).
+   - Read encrypted server output, decrypt and print to console (converts OEM CPâ†’UTFâ€‘8 for display).
+   - Handle Ctrl+C (sends 0x03) and special exit keywords.
+
+Exit / kill
+- To exit client: type `exitpipenow` or `quitpipenow`.
+- To request server termination (create kill file on server side): `echo 1>%TEMP%\killpipenow` (must be executed in server filesystem context).
+
+Startup / parameters
+- Example client has no CLI options; run `cpc.exe`.
+
+Console notes
+- Client sets console CP to UTFâ€‘8 for correct rendering and converts OEM output to UTFâ€‘8.
+
+---
+
+## Example lab workflow
+
+1. Build solution in Visual Studio 2022 (ensure C++14).
+2. Build `cps.bin` (example shellcode builder present in `Shellcode/`).
+3. (Optional) copy server binary for convenience:
+   - `copy cps.exe %SystemRoot%\system32\cps.exe` â€” use only in disposable lab VMs.
+4. Inject `cps.bin` into privileged target (example PID `902`):
+   - `com_injector.exe 902 -s C:\temp\cps.bin`
+   - If injection succeeds, the pipe server will start in the target process.
+5. On operator machine / session run:
+   - `cpc.exe`
+6. After key exchange you will have an interactive `cmd.exe` shell.
+7. To terminate server from server side create kill file:
+   - `echo 1>%TEMP%\killpipenow`
+
+---
+
+## Build instructions (high level)
 
 Prerequisites
-- Windows 10 or newer for development.
-- Visual Studio 2022 with C++ desktop development workload installed.
-- Windows SDK matching your development environment.
+- Windows 10+ development machine.
+- Visual Studio 2022 with C++ Desktop Development workload.
+- Windows SDK installed.
 
 Steps
-1. Open the top-level solution in Visual Studio 2022.
-2. Select the appropriate platform and configuration in __Configuration Manager__ (e.g., x64 / __Debug__ or __Release__).
-3. Use __Build > Build Solution__ to compile all projects.
-4. Run unit tests via __Test Explorer__.
+1. Open the topâ€‘level solution in Visual Studio 2022.
+2. Select platform and configuration in __Configuration Manager__ (e.g., x64 / __Release__).
+3. Build: use __Build > Build Solution__.
+4. Run tests or example clients via __Test Explorer__ or manually.
 
 Notes
-- The codebase targets C++14. Ensure the project properties set the language standard to C++14 where applicable.
-- If your environment differs, adjust include paths to match the installed Windows SDK.
+- Ensure C++ language standard set to C++14 in project properties.
 
 ---
 
-## Security, ethics, and legal
+## Security, ethics and legal
 
-This repository may contain code that resembles techniques used in offensive research. The maintainers and contributors assume that anyone cloning or running code here has explicit authorization to operate on target systems. Do not run code from this repository against systems you do not own or have written permission to test.
-
-If your goal is defensive research, capture telemetry, logs, and memory snapshots in isolated lab environments and share findings with the defensive community.
-
----
-
-## Usage Instructions
-
-List Pids for inject:<br>
-`com_injector.exe -l`<br>
-`lsass.exe pid 902`<br>
-
-Copy pipe server to system path for easy and quick run in shellcode:<br>
-`copy cps.exe %SystemRoot%\system32\cps.exe`<br>
-Injection to `lsass.exe` pid 902 shellcode `cps.bin` will run `%SystemRoot%\system32\cps.exe` - it's pipe server for run cmd.exe:<br>
-`com_injector.exe 902 -s c:\temp\cps.bin`<br>
-For SYSTEM ELEVATED process run `cpc.exe` - it's pipe client:<br>
-`c:\temp\cpc.exe`<br>
-
-=== Secure Pipe Command Client ===
-[*] Connecting to named pipe...
-[+] Connected to named pipe
-[*] Receiving encryption keys...
-[*] Keys received successfully
-[+] Key exchange completed
-[+] Secure channel established
-
-=== Interactive Shell Started ===
-Type commands (Enter to execute)
-For KILL Pipe Server Type command: echo 1>%TEMP%\killpipenow
-Ctrl+C or type command exitpipenow to exit
-==================================
-
-[*] Starting receive loop
-Microsoft Windows [Version 10.0.26200.7623]
-(c) Êîðïîðàöèÿ Ìàéêðîñîôò (Microsoft Corporation). Âñå ïðàâà çàùèùåíû.
-
-C:\Users\alisa\source\repos\com_inject\x64\Release>>
+This code demonstrates techniques that can be misused. Use only in isolated, controlled laboratory environments and only against systems for which you have explicit authorization. Do not deploy or run on production or thirdâ€‘party systems.
 
 ---
 
 ## Contributing
 
-- Open issues to propose changes or request documentation improvements.
-- Provide clear, focused pull requests and include unit tests for behavioral changes.
-- Include a short description of the testing performed and the intended scope of change.
+- Open issues for bugs or documentation improvements.
+- Create focused PRs and include tests where applicable.
+- Document the environment used for testing in PR descriptions.
 
 ---
 
-## License and attribution
+## References
 
-Add license information here (e.g., MIT, Apache-2.0) as appropriate for the repository. If you are not the original owner, do not relicense the code without permission.
-
----
-
-## Contact
-
-For questions about safe use and defensive research, open an issue in this repository describing your environment and goals.
-
----
-
-Companion code to the following article:  
-[Process Injection via Component Object Model (COM) IRundown::DoCallback()](https://www.mdsec.co.uk/2022/04/process-injection-via-component-object-model-com-irundowndocallback/)
+- Companion article: Process Injection via Component Object Model (COM) `IRundown::DoCallback` â€” https://www.mdsec.co.uk/2022/04/process-injection-via-component-object-model-com-irundowndocallback/
